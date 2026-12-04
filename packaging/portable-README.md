@@ -22,7 +22,8 @@ portable theme, session and themes directory into `%LOCALAPPDATA%\Foldex\data`
 to migrate preferences. The installer preserves the portable folder.
 
 If you enable **Default File Explorer** in Options, turn it off before moving or
-deleting the portable folder. This restores Windows folder and Win+E registrations.
+deleting the portable folder. This restores Windows folder and Win+E registrations
+and removes Foldex's sign-in helper.
 
 This build is unsigned. Windows may show an unknown-publisher or SmartScreen
 prompt. Download it from the project's GitHub release.

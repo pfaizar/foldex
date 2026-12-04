@@ -6,12 +6,16 @@ use std::{
 };
 
 #[cfg(windows)]
+mod win_e_hook;
+#[cfg(windows)]
 mod windows;
 
 const BACKUP_KEY: &str = r"Software\Foldex\ExplorerIntegration";
 const BACKUP_VALUE: &str = "RestoreV1";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "Foldex";
+const WIN_E_RUN_VALUE: &str = "Foldex.WinEHook";
+const WIN_E_HOOK_BACKUP: &str = "WinEHookV1";
 const CLASSES: &str = r"Software\Classes";
 const WIN_E: &str =
     r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command";
@@ -74,6 +78,13 @@ struct Backup {
     created: Vec<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct WinEHookBackup {
+    version: u32,
+    previous: Option<Value>,
+    applied: Value,
+}
+
 trait Registry {
     fn read(&self, key: &str, name: &str) -> Result<Option<Value>, String>;
     fn exists(&self, key: &str) -> Result<bool, String>;
@@ -112,6 +123,21 @@ fn command(executable: &Path, folder: bool) -> Value {
         "\" --shell-home"
     });
     Value::wide(line.encode_wide())
+}
+
+fn win_e_hook_command(executable: &Path) -> Value {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let mut line = OsString::from("\"");
+        line.push(shell_path(executable));
+        line.push("\" --win-e-hook");
+        Value::wide(line.encode_wide())
+    }
+    #[cfg(not(windows))]
+    {
+        Value::text(&format!("\"{}\" --win-e-hook", executable.display()))
+    }
 }
 #[cfg(not(windows))]
 fn command(executable: &Path, folder: bool) -> Value {
@@ -240,7 +266,7 @@ fn load(registry: &impl Registry) -> Result<Option<Backup>, String> {
     Ok(Some(backup))
 }
 
-fn inspect(registry: &impl Registry) -> Result<Status, String> {
+fn inspect_associations(registry: &impl Registry) -> Result<Status, String> {
     let Some(backup) = load(registry)? else {
         return Ok(Status::default());
     };
@@ -254,6 +280,132 @@ fn inspect(registry: &impl Registry) -> Result<Status, String> {
         enabled: matching == backup.changes.len(),
         partial: matching > 0 && matching < backup.changes.len(),
     })
+}
+
+fn associations_point_to(registry: &impl Registry, executable: &Path) -> Result<bool, String> {
+    let Some(backup) = load(registry)? else {
+        return Ok(false);
+    };
+    let expected = command(executable, false);
+    Ok(backup
+        .changes
+        .iter()
+        .find(|change| change.key == WIN_E && change.name.is_empty())
+        .is_some_and(|change| same_command(&change.applied, &expected)))
+}
+
+fn load_win_e_hook(registry: &impl Registry) -> Result<Option<WinEHookBackup>, String> {
+    let Some(value) = registry.read(BACKUP_KEY, WIN_E_HOOK_BACKUP)? else {
+        return Ok(None);
+    };
+    if value.kind != 3 || value.bytes.len() > MAX_VALUE {
+        return Err("The saved Win+E helper backup is invalid.".into());
+    }
+    let backup: WinEHookBackup = serde_json::from_slice(&value.bytes)
+        .map_err(|_| "The saved Win+E helper backup could not be read.")?;
+    if backup.version != 1
+        || backup.applied.kind != 1
+        || backup.applied.bytes.len() > MAX_VALUE
+        || backup
+            .previous
+            .as_ref()
+            .is_some_and(|previous| previous.bytes.len() > MAX_VALUE)
+    {
+        return Err("The saved Win+E helper backup has unsupported contents.".into());
+    }
+    text_value(&backup.applied)?;
+    Ok(Some(backup))
+}
+
+fn inspect_win_e_hook(registry: &impl Registry) -> Result<bool, String> {
+    let Some(backup) = load_win_e_hook(registry)? else {
+        return Ok(false);
+    };
+    Ok(registry.read(RUN_KEY, WIN_E_RUN_VALUE)?.as_ref() == Some(&backup.applied))
+}
+
+fn inspect(registry: &impl Registry) -> Result<Status, String> {
+    let mut status = inspect_associations(registry)?;
+    let hook_enabled = inspect_win_e_hook(registry)?;
+    if status.enabled && !hook_enabled {
+        status.enabled = false;
+        status.partial = true;
+    } else if hook_enabled && !status.enabled {
+        status.partial = true;
+    }
+    Ok(status)
+}
+
+fn snapshot_value(
+    registry: &mut impl Registry,
+    key: &str,
+    name: &str,
+    value: &Option<Value>,
+) -> Result<(), String> {
+    if let Some(value) = value {
+        registry.write(key, name, value)
+    } else {
+        registry.remove(key, name)
+    }
+}
+
+fn restore_win_e_hook_snapshot(
+    registry: &mut impl Registry,
+    backup: &Option<Value>,
+    run: &Option<Value>,
+) -> Result<(), String> {
+    snapshot_value(registry, BACKUP_KEY, WIN_E_HOOK_BACKUP, backup)?;
+    snapshot_value(registry, RUN_KEY, WIN_E_RUN_VALUE, run)
+}
+
+fn apply_win_e_hook(
+    registry: &mut impl Registry,
+    executable: &Path,
+    enabled: bool,
+) -> Result<bool, String> {
+    let current = registry.read(RUN_KEY, WIN_E_RUN_VALUE)?;
+    let backup = load_win_e_hook(registry)?;
+    let expected = win_e_hook_command(executable);
+    if enabled {
+        let previous = match backup {
+            Some(backup) => {
+                if current != Some(backup.applied.clone()) && current != backup.previous {
+                    return Err("A different startup command owns the Win+E helper entry.".into());
+                }
+                backup.previous
+            }
+            None => current.clone(),
+        };
+        let backup = WinEHookBackup {
+            version: 1,
+            previous,
+            applied: expected.clone(),
+        };
+        let bytes = serde_json::to_vec(&backup).map_err(|error| error.to_string())?;
+        let old_backup = registry.read(BACKUP_KEY, WIN_E_HOOK_BACKUP)?;
+        registry.write(BACKUP_KEY, WIN_E_HOOK_BACKUP, &Value { kind: 3, bytes })?;
+        if current.as_ref() != Some(&expected) {
+            if let Err(error) = registry.write(RUN_KEY, WIN_E_RUN_VALUE, &expected) {
+                restore_win_e_hook_snapshot(registry, &old_backup, &current)?;
+                return Err(error);
+            }
+        }
+        inspect_win_e_hook(registry)
+    } else {
+        if let Some(backup) = backup {
+            if current.as_ref() == Some(&backup.applied) {
+                if let Some(previous) = &backup.previous {
+                    registry.write(RUN_KEY, WIN_E_RUN_VALUE, previous)?;
+                } else {
+                    registry.remove(RUN_KEY, WIN_E_RUN_VALUE)?;
+                }
+            }
+            registry.remove(BACKUP_KEY, WIN_E_HOOK_BACKUP)?;
+        } else if current.as_ref() == Some(&expected) {
+            registry.remove(RUN_KEY, WIN_E_RUN_VALUE)?;
+        }
+        inspect_win_e_hook(registry)
+    }
 }
 
 fn foreign_win_e(registry: &impl Registry, changes: &[Change]) -> Result<bool, String> {
@@ -299,7 +451,7 @@ fn apply(registry: &mut impl Registry, executable: &Path, enabled: bool) -> Resu
             restore(registry, &backup)?;
             registry.remove(BACKUP_KEY, BACKUP_VALUE)?;
         }
-        return inspect(registry);
+        return inspect_associations(registry);
     }
     let mut changes = plan(executable);
     let win_e_changed = if let Some(old) = &old {
@@ -385,26 +537,99 @@ fn apply(registry: &mut impl Registry, executable: &Path, enabled: bool) -> Resu
             };
         }
     }
-    inspect(registry)
+    inspect_associations(registry)
 }
 
 #[cfg(windows)]
 pub fn run(enabled: Option<bool>) -> Result<Status, String> {
     let _guard = windows::RegistrationLock::acquire()?;
     let mut registry = windows::UserRegistry::default();
-    if let Some(enabled) = enabled {
-        let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-        let executable = std::fs::canonicalize(&executable).unwrap_or(executable);
-        let result = apply(&mut registry, &executable, enabled);
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    let executable = std::fs::canonicalize(&executable).unwrap_or(executable);
+    let result = match enabled {
+        Some(true) => {
+            let old_hook_backup = registry.read(BACKUP_KEY, WIN_E_HOOK_BACKUP)?;
+            let old_hook_run = registry.read(RUN_KEY, WIN_E_RUN_VALUE)?;
+            apply_win_e_hook(&mut registry, &executable, true)?;
+            match apply(&mut registry, &executable, true) {
+                Ok(associations) if associations.enabled => {
+                    win_e_hook::start(&executable)?;
+                    inspect(&registry)
+                }
+                Ok(status) => {
+                    restore_win_e_hook_snapshot(&mut registry, &old_hook_backup, &old_hook_run)?;
+                    Ok(status)
+                }
+                Err(error) => {
+                    restore_win_e_hook_snapshot(&mut registry, &old_hook_backup, &old_hook_run)?;
+                    Err(error)
+                }
+            }
+        }
+        Some(false) => {
+            let associations = apply(&mut registry, &executable, false)?;
+            let hook_result = apply_win_e_hook(&mut registry, &executable, false);
+            win_e_hook::stop();
+            hook_result
+                .map(|_| associations)
+                .and_then(|_| inspect(&registry))
+        }
+        None => inspect(&registry),
+    };
+    if enabled.is_some() {
         windows::notify();
-        result
-    } else {
-        inspect(&registry)
     }
+    result
 }
 #[cfg(not(windows))]
 pub fn run(_: Option<bool>) -> Result<Status, String> {
     Err("Default file explorer integration is available on Windows.".into())
+}
+
+/// Keep older integrations working after Windows stops honoring the Win+E
+/// registry endpoint. Called only by the primary app, never by auxiliary windows.
+pub fn ensure_runtime() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let _guard = windows::RegistrationLock::acquire()?;
+        let mut registry = windows::UserRegistry::default();
+        if !inspect_associations(&registry)?.enabled {
+            return Ok(());
+        }
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let executable = std::fs::canonicalize(&executable).unwrap_or(executable);
+        if !associations_point_to(&registry, &executable)? {
+            return Ok(());
+        }
+        if !apply(&mut registry, &executable, true)?.enabled {
+            return Ok(());
+        }
+        apply_win_e_hook(&mut registry, &executable, true)?;
+        win_e_hook::start(&executable)?;
+        windows::notify();
+    }
+    Ok(())
+}
+
+pub fn run_win_e_hook() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        if win_e_hook_enabled()? {
+            win_e_hook::run()
+        } else {
+            Ok(())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn win_e_hook_enabled() -> Result<bool, String> {
+    let _guard = windows::RegistrationLock::acquire()?;
+    inspect(&windows::UserRegistry::default()).map(|status| status.enabled)
 }
 
 #[cfg(windows)]
@@ -468,6 +693,11 @@ fn uninstall_with(registry: &mut impl Registry, executable: &Path) -> Result<(),
             registry.remove(BACKUP_KEY, BACKUP_VALUE)?;
         }
     }
+    if load_win_e_hook(registry)?
+        .is_some_and(|backup| same_command(&backup.applied, &win_e_hook_command(executable)))
+    {
+        apply_win_e_hook(registry, executable, false)?;
+    }
     const INSTALLER: &str = r"Software\Foldex\Installer";
     if let Some(owned) = registry.read(INSTALLER, "OwnedPath")? {
         let owned = text_value(&owned)?;
@@ -508,7 +738,13 @@ pub fn uninstall() -> Result<(), String> {
     let _guard = windows::RegistrationLock::acquire()?;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let executable = std::fs::canonicalize(&executable).unwrap_or(executable);
-    let result = uninstall_with(&mut windows::UserRegistry::default(), &executable);
+    let mut registry = windows::UserRegistry::default();
+    let owns_hook = load_win_e_hook(&registry)?
+        .is_some_and(|backup| same_command(&backup.applied, &win_e_hook_command(&executable)));
+    let result = uninstall_with(&mut registry, &executable);
+    if result.is_ok() && owns_hook {
+        win_e_hook::stop();
+    }
     windows::notify();
     result
 }
@@ -609,7 +845,7 @@ mod tests {
         let before = registry.read(BACKUP_KEY, BACKUP_VALUE).unwrap();
         uninstall_with(&mut registry, Path::new("C:/Installed/Foldex.exe")).unwrap();
         assert_eq!(registry.read(BACKUP_KEY, BACKUP_VALUE).unwrap(), before);
-        assert!(inspect(&registry).unwrap().enabled);
+        assert!(inspect_associations(&registry).unwrap().enabled);
     }
 
     #[test]
@@ -819,7 +1055,114 @@ mod tests {
         r.fail_after = Some(6);
         assert!(apply(&mut r, Path::new(r"C:\New\Foldex.exe"), true).is_err());
         assert_eq!(r.values, before);
-        assert!(inspect(&r).unwrap().enabled);
+        assert!(inspect_associations(&r).unwrap().enabled);
+    }
+
+    #[test]
+    fn win_e_helper_startup_registration_restores_the_previous_value() {
+        let mut registry = MemoryRegistry::default();
+        let executable = Path::new(r"C:\Program Space\Foldex.exe");
+        let previous = Value::text(r#""C:\Other\Manager.exe" --background"#);
+        registry.write(RUN_KEY, WIN_E_RUN_VALUE, &previous).unwrap();
+
+        assert!(apply_win_e_hook(&mut registry, executable, true).unwrap());
+        let active = registry.read(RUN_KEY, WIN_E_RUN_VALUE).unwrap().unwrap();
+        assert_eq!(
+            text_value(&active).unwrap(),
+            r#""C:\Program Space\Foldex.exe" --win-e-hook"#
+        );
+        assert!(inspect_win_e_hook(&registry).unwrap());
+
+        assert!(!apply_win_e_hook(&mut registry, executable, false).unwrap());
+        assert_eq!(
+            registry.read(RUN_KEY, WIN_E_RUN_VALUE).unwrap(),
+            Some(previous)
+        );
+        assert!(
+            registry
+                .read(BACKUP_KEY, WIN_E_HOOK_BACKUP)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn win_e_helper_update_keeps_the_original_startup_restore_point() {
+        let mut registry = MemoryRegistry::default();
+        let old = Path::new(r"C:\Old\Foldex.exe");
+        let new = Path::new(r"C:\New\Foldex.exe");
+        let previous = Value::text(r#""C:\Other\Manager.exe" --background"#);
+        registry.write(RUN_KEY, WIN_E_RUN_VALUE, &previous).unwrap();
+
+        apply_win_e_hook(&mut registry, old, true).unwrap();
+        apply_win_e_hook(&mut registry, new, true).unwrap();
+        assert_eq!(
+            text_value(&registry.read(RUN_KEY, WIN_E_RUN_VALUE).unwrap().unwrap()).unwrap(),
+            r#""C:\New\Foldex.exe" --win-e-hook"#
+        );
+        apply_win_e_hook(&mut registry, new, false).unwrap();
+        assert_eq!(
+            registry.read(RUN_KEY, WIN_E_RUN_VALUE).unwrap(),
+            Some(previous)
+        );
+    }
+
+    #[test]
+    fn win_e_helper_refuses_a_command_changed_after_registration() {
+        let mut registry = MemoryRegistry::default();
+        let executable = Path::new(r"C:\Program Space\Foldex.exe");
+        apply_win_e_hook(&mut registry, executable, true).unwrap();
+        let foreign = Value::text(r#""C:\Other\Manager.exe" --custom"#);
+        registry.write(RUN_KEY, WIN_E_RUN_VALUE, &foreign).unwrap();
+
+        assert!(apply_win_e_hook(&mut registry, executable, true).is_err());
+        assert_eq!(
+            registry.read(RUN_KEY, WIN_E_RUN_VALUE).unwrap(),
+            Some(foreign)
+        );
+    }
+
+    #[test]
+    fn win_e_helper_preserves_a_later_startup_command_on_disable() {
+        let mut registry = MemoryRegistry::default();
+        let executable = Path::new(r"C:\Apps\Foldex.exe");
+        apply_win_e_hook(&mut registry, executable, true).unwrap();
+        let foreign = Value::text(r#""C:\Other\Manager.exe" --later"#);
+        registry.write(RUN_KEY, WIN_E_RUN_VALUE, &foreign).unwrap();
+
+        assert!(!apply_win_e_hook(&mut registry, executable, false).unwrap());
+        assert_eq!(
+            registry.read(RUN_KEY, WIN_E_RUN_VALUE).unwrap(),
+            Some(foreign)
+        );
+        assert!(
+            registry
+                .read(BACKUP_KEY, WIN_E_HOOK_BACKUP)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn full_integration_status_requires_the_win_e_helper_for_new_windows_builds() {
+        let mut registry = preexisting();
+        let executable = Path::new(r"C:\Apps\Foldex.exe");
+        assert!(apply(&mut registry, executable, true).unwrap().enabled);
+        assert_eq!(
+            inspect(&registry).unwrap(),
+            Status {
+                enabled: false,
+                partial: true,
+            }
+        );
+        apply_win_e_hook(&mut registry, executable, true).unwrap();
+        assert_eq!(
+            inspect(&registry).unwrap(),
+            Status {
+                enabled: true,
+                partial: false,
+            }
+        );
     }
     #[test]
     fn untrusted_backup_cannot_target_arbitrary_registry_keys() {

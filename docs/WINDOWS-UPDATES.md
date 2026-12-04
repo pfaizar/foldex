@@ -8,6 +8,10 @@ the saved directory and refuse another destination or an older SemVer. A
 same-version repair is allowed. The setup wizard exposes location, optional
 desktop shortcut and optional user PATH, and always registers Start and Windows
 Installed apps. It does not request elevation or install a service.
+When **Default File Explorer** is enabled, Foldex also registers a per-user
+sign-in helper that catches Win+E on Windows builds that ignore the shell
+registry override. Turning the option off stops the helper and restores its
+previous startup entry.
 
 These choices follow the primary documentation:
 

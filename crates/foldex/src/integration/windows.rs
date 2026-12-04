@@ -235,7 +235,10 @@ pub(super) fn notify() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::integration::{BACKUP_KEY, Status, WIN_E, apply, inspect, plan};
+    use crate::integration::{
+        BACKUP_KEY, RUN_KEY, Status, WIN_E, WIN_E_HOOK_BACKUP, WIN_E_RUN_VALUE, apply,
+        apply_win_e_hook, inspect, plan,
+    };
     use std::{
         path::PathBuf,
         time::{SystemTime, UNIX_EPOCH},
@@ -287,10 +290,13 @@ mod tests {
     }
     fn live_values() -> Vec<Option<Value>> {
         let r = UserRegistry::default();
-        plan(std::path::Path::new("Foldex.exe"))
+        let mut values = plan(std::path::Path::new("Foldex.exe"))
             .iter()
             .map(|change| r.read(&change.key, &change.name).unwrap())
-            .collect()
+            .collect::<Vec<_>>();
+        values.push(r.read(BACKUP_KEY, WIN_E_HOOK_BACKUP).unwrap());
+        values.push(r.read(RUN_KEY, WIN_E_RUN_VALUE).unwrap());
+        values
     }
     #[test]
     fn background_status_query_does_not_change_live_associations() {
@@ -332,9 +338,12 @@ mod tests {
         let delegate = Value::text("{11111111-1111-1111-1111-111111111111}");
         r.write(WIN_E, "DelegateExecute", &delegate).unwrap();
         let exe = std::env::current_exe().unwrap();
+        assert!(apply_win_e_hook(r, &exe, true).unwrap());
         assert!(apply(r, &exe, true).unwrap().enabled);
         assert!(inspect(r).unwrap().enabled);
         assert_eq!(apply(r, &exe, false).unwrap(), Status::default());
+        assert!(!apply_win_e_hook(r, &exe, false).unwrap());
+        assert_eq!(inspect(r).unwrap(), Status::default());
         assert_eq!(
             r.read(folder, "").unwrap(),
             Some(Value::text("Previous.Manager"))

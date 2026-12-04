@@ -117,7 +117,8 @@ into `%LOCALAPPDATA%\Foldex\data`. Turn off Default File Explorer in the portabl
 copy first. The installer preserves your portable folder.
 
 If **Default File Explorer** is enabled in Options, turn it off before moving or
-deleting the portable folder so Windows folder and Win+E registrations are restored.
+deleting the portable folder. This restores Windows folder and Win+E registrations
+and removes Foldex's sign-in helper.
 
 The launcher shortcut defaults to **Ctrl+Alt+Space**. Closing the browser can keep
 Foldex in the system tray; choose **Exit Foldex** from the tray menu to quit, or

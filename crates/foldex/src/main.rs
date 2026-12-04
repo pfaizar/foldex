@@ -62,6 +62,12 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    if args.iter().any(|arg| arg == "--win-e-hook") {
+        if let Err(error) = integration::run_win_e_hook() {
+            eprintln!("Foldex Win+E helper failed: {error}");
+        }
+        return Ok(());
+    }
     if args.iter().any(|arg| arg == "--probe-lifecycle") {
         return app::lifecycle_probe::run(&args);
     }
@@ -229,6 +235,9 @@ fn main() -> eframe::Result {
     } else {
         None
     };
+    if !isolate_launcher && let Err(error) = integration::ensure_runtime() {
+        eprintln!("Foldex could not prepare the Win+E helper: {error}");
+    }
     let launcher_runtime = launcher::Runtime {
         isolate: isolate_launcher,
         auxiliary: auxiliary && !transfer_probe,

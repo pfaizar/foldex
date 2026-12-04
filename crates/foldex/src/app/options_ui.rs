@@ -152,7 +152,7 @@ const OPTIONS: &[Definition] = &[
     Definition {
         id: OptionId::DefaultExplorer,
         title: "Default File Explorer",
-        description: "Open folders, drives and Win+E in Foldex. Turn off to restore.",
+        description: "Open folders, drives and Win+E in Foldex. Keeps a small helper at sign-in; turn off to restore.",
     },
     Definition {
         id: OptionId::StartWithWindows,
