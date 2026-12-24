@@ -592,6 +592,10 @@ mod imp {
         }
         pub fn attach(&mut self, _: isize) {}
         pub fn start(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        pub fn stop(&mut self) {}
+        pub fn drain(&mut self) -> Input {
             Input::default()
         }
     }

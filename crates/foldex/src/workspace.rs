@@ -158,12 +158,50 @@ pub struct SavedFolderView {
 }
 
 pub fn find_folder_view<'a>(views: &'a [SavedFolderView], path: &Path) -> Option<&'a ViewSettings> {
-    views.iter().find(|v| v.path == path).map(|v| &v.view)
+    path.ancestors().find_map(|ancestor| {
+        views
+            .iter()
+            .rev()
+            .find(|v| v.path == ancestor)
+            .map(|v| &v.view)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_view_inherits_nearest_saved_ancestor_and_child_overrides_it() {
+        let mut root = ViewSettings::default();
+        root.zoom = 1.0;
+        let mut child = ViewSettings::default();
+        child.zoom = 2.0;
+        let views = vec![
+            SavedFolderView {
+                path: PathBuf::from("C:/work"),
+                view: root,
+            },
+            SavedFolderView {
+                path: PathBuf::from("C:/work/photos"),
+                view: child,
+            },
+        ];
+        assert_eq!(
+            find_folder_view(&views, Path::new("C:/work/notes"))
+                .unwrap()
+                .zoom,
+            1.0
+        );
+        assert_eq!(
+            find_folder_view(&views, Path::new("C:/work/photos/2026"))
+                .unwrap()
+                .zoom,
+            2.0
+        );
+        assert!(find_folder_view(&views, Path::new("C:/workspace")).is_none());
+    }
+
     #[test]
     fn column_order_widths_and_type_exclusions_survive_view_serialization() {
         use crate::pane::columns::{Column, ColumnSetting, StoredTypeFilter};

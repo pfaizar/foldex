@@ -172,7 +172,7 @@ fn encode_drop_files(paths: &[PathBuf]) -> io::Result<Vec<u8>> {
             .saturating_add(2)
             > MAX_PATH_BYTES
         {
-            return Err(invalid("Selected paths exceed the 1 MiB clipboard budget"));
+            return Err(invalid("Selected paths exceed the 8 MiB clipboard budget"));
         }
         for unit in units {
             bytes.extend_from_slice(&unit.to_le_bytes());
@@ -189,7 +189,7 @@ fn read_paths(object: &ComPointer) -> io::Result<Vec<PathBuf>> {
     let size = unsafe { GlobalSize(drop) };
     if !(20..=MAX_PATH_BYTES).contains(&size) {
         return Err(invalid(
-            "File clipboard exceeds the 1 MiB budget or has an invalid header",
+            "File clipboard exceeds the 8 MiB budget or has an invalid header",
         ));
     }
     let locked = unsafe { GlobalLock(drop) };
@@ -202,7 +202,9 @@ fn read_paths(object: &ComPointer) -> io::Result<Vec<PathBuf>> {
     valid?;
     let count = unsafe { DragQueryFileW(drop, u32::MAX, ptr::null_mut(), 0) } as usize;
     if count == 0 || count > MAX_SELECTION {
-        return Err(invalid("Clipboard must contain between 1 and 4,096 files"));
+        return Err(invalid(format!(
+            "Clipboard must contain between 1 and {MAX_SELECTION} files"
+        )));
     }
     let mut paths = Vec::with_capacity(count);
     let mut units = 0usize;
@@ -573,6 +575,16 @@ mod tests {
             assert!(retain_cut_source(outcome, false));
             assert!(retain_cut_source(outcome, true));
         }
+    }
+
+    #[test]
+    fn clipboard_accepts_more_than_the_old_selection_ceiling_with_bounded_payload() {
+        let paths = (0..4_097)
+            .map(|index| PathBuf::from(format!(r"C:\fixture\item-{index}")))
+            .collect::<Vec<_>>();
+        let payload = encode_drop_files(&paths).unwrap();
+        assert!(validate_drop_payload(&payload).is_ok());
+        assert!(payload.len() <= MAX_PATH_BYTES);
     }
 
     #[test]

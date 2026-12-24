@@ -30,7 +30,8 @@ pub(crate) mod operations;
 
 const JOB_CAPACITY: usize = 8;
 const EVENT_CAPACITY: usize = 8;
-const MAX_SELECTION: usize = 4_096;
+pub(crate) const MAX_SELECTION: usize = 16_384;
+pub(crate) const MAX_SELECTED_PATH_BYTES: usize = 8 * 1024 * 1024;
 #[cfg(any(not(windows), test))]
 const MAX_OPERATION_ENTRIES: usize = 100_000;
 #[cfg(any(not(windows), test))]
@@ -642,9 +643,9 @@ fn validate_job_size(job: &Job) -> io::Result<()> {
             .try_fold(0usize, |bytes, path| {
                 bytes.checked_add(path.as_os_str().len().saturating_mul(2))
             })
-            .is_none_or(|bytes| bytes > 1024 * 1024)
+            .is_none_or(|bytes| bytes > MAX_SELECTED_PATH_BYTES)
         {
-            return Err(invalid("Selected paths exceed the 1 MiB operation budget"));
+            return Err(invalid("Selected paths exceed the 8 MiB operation budget"));
         }
     }
     if let Job::Save { bytes, .. } = job {
@@ -1452,7 +1453,9 @@ fn copy_items(
     stop: &AtomicBool,
 ) -> io::Result<String> {
     if sources.is_empty() || sources.len() > MAX_SELECTION {
-        return Err(invalid("Select between 1 and 4,096 items"));
+        return Err(invalid(format!(
+            "Select between 1 and {MAX_SELECTION} items"
+        )));
     }
     let destination = existing_directory(destination)?;
     let mut unique = HashSet::with_capacity(sources.len());
@@ -2615,6 +2618,24 @@ mod tests {
                 sources: Vec::new(),
                 destination: PathBuf::new(),
                 cut: false
+            })
+            .is_err()
+        );
+        let sources = (0..4_097)
+            .map(|index| PathBuf::from(format!("file-{index}")))
+            .collect();
+        assert!(
+            validate_job_size(&Job::Copy {
+                sources,
+                destination: PathBuf::new(),
+                cut: false,
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_job_size(&Job::WriteClipboard {
+                sources: vec![PathBuf::from("file"); MAX_SELECTION + 1],
+                cut: false,
             })
             .is_err()
         );
