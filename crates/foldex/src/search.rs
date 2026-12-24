@@ -37,8 +37,8 @@ pub(crate) const WINDOW_LEAD_ROWS: usize = PAGE_ROWS / 2;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(150);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(80);
 const QUERY_CACHE_BYTES: usize = 16 * 1024 * 1024;
-pub const MAX_ACTION_PATHS: usize = 4096;
-const MAX_ACTION_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_ACTION_PATHS: usize = crate::platform::MAX_SELECTION;
+const MAX_ACTION_BYTES: usize = 16 * 1024 * 1024;
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Debug)]
@@ -2835,8 +2835,14 @@ mod tests {
             Err(SelectionFailure::InvalidRange)
         );
         assert_eq!(
-            validate_ranges(&[(0, 4096)]),
-            Err(SelectionFailure::TooMany { selected: 4097 })
+            validate_ranges(&[(0, MAX_ACTION_PATHS as u32 - 1)]),
+            Ok(MAX_ACTION_PATHS)
+        );
+        assert_eq!(
+            validate_ranges(&[(0, MAX_ACTION_PATHS as u32)]),
+            Err(SelectionFailure::TooMany {
+                selected: MAX_ACTION_PATHS as u64 + 1
+            })
         );
     }
 

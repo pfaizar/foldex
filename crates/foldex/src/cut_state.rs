@@ -1,7 +1,7 @@
 //! Current Shell cut selection, independent of the opt-in launcher history.
 //!
 //! A clipboard event invalidates the previous generation immediately. One
-//! replaceable worker result holds at most 4,096 exact paths / 1 MiB of UTF-16;
+//! replaceable worker result holds at most 16,384 exact paths / 8 MiB of UTF-16;
 //! no clipboard data or filesystem metadata is read by a painter. Visible path
 //! keys are prepared only when a viewport/source changes, then hash lookups do
 //! not allocate. Cutting a folder marks that folder, never its descendants.
@@ -21,8 +21,8 @@ use std::{
 mod native;
 
 pub const CUT_OPACITY: f32 = 0.5;
-const MAX_PATHS: usize = 4_096;
-const MAX_PATH_BYTES: usize = 1024 * 1024;
+const MAX_PATHS: usize = crate::platform::MAX_SELECTION;
+const MAX_PATH_BYTES: usize = crate::platform::MAX_SELECTED_PATH_BYTES;
 const MAX_PATH_UNITS: usize = 32_767;
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -173,7 +173,7 @@ impl CutSnapshot {
 
     fn from_paths(generation: u64, sequence: u32, paths: &[PathBuf]) -> io::Result<Self> {
         if paths.len() > MAX_PATHS {
-            return Err(invalid("Cut selection exceeds 4,096 paths"));
+            return Err(invalid("Cut selection exceeds 16,384 paths"));
         }
         let mut snapshot = Self {
             generation,
@@ -450,7 +450,7 @@ mod tests {
         assert!(service.contains(PathKey::new(&path("folder")).as_ref()));
         assert!(Service::fixture(&vec![path("one.txt"); MAX_PATHS + 1]).is_err());
         let long = path(&"x".repeat(32_000));
-        assert!(Service::fixture(&vec![long; 17]).is_err());
+        assert!(Service::fixture(&vec![long; 132]).is_err());
         assert!(PathKey::new(Path::new("relative.txt")).is_none());
         assert!(PathKey::from_units(&[65, 0, 66]).is_none());
     }

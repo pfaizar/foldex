@@ -4,7 +4,7 @@
 //! Everything COM-owned is created, used and released on the existing bounded
 //! file worker. No interface pointer escapes that STA or survives a job.
 
-use super::{MAX_SELECTION, check_stop, invalid, validate_name};
+use super::{MAX_SELECTED_PATH_BYTES, MAX_SELECTION, check_stop, invalid, validate_name};
 use crate::operation_history::{Item, Mutation, RecycleToken, Replay, Step, Target};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -72,7 +72,7 @@ const E_ABORT: i32 = 0x80004004u32 as i32;
 const E_NOINTERFACE: i32 = 0x80004002u32 as i32;
 const E_POINTER: i32 = 0x80004003u32 as i32;
 const ERROR_CANCELLED_HRESULT: i32 = 0x800704c7u32 as i32;
-const MAX_PATH_BYTES: usize = 1024 * 1024;
+const MAX_PATH_BYTES: usize = MAX_SELECTED_PATH_BYTES;
 const PENDING: u8 = 0;
 const SUCCEEDED: u8 = 1;
 const SKIPPED: u8 = 2;
@@ -153,7 +153,9 @@ fn wide(path: &Path) -> io::Result<Vec<u16>> {
 
 fn validate_paths(paths: &[PathBuf]) -> io::Result<()> {
     if paths.is_empty() || paths.len() > MAX_SELECTION {
-        return Err(invalid("Select between 1 and 4,096 items"));
+        return Err(invalid(format!(
+            "Select between 1 and {MAX_SELECTION} items"
+        )));
     }
     let mut bytes = 0usize;
     let mut unique = HashSet::with_capacity(paths.len());
@@ -161,7 +163,7 @@ fn validate_paths(paths: &[PathBuf]) -> io::Result<()> {
         let units = wide(path)?;
         bytes = bytes.saturating_add(units.len().saturating_mul(2));
         if bytes > MAX_PATH_BYTES {
-            return Err(invalid("Selected paths exceed the 1 MiB operation budget"));
+            return Err(invalid("Selected paths exceed the 8 MiB operation budget"));
         }
         if path.file_name().is_none() {
             return Err(invalid(

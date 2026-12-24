@@ -17,6 +17,7 @@ struct Spool {
     path: PathBuf,
     reader: BufReader<fs::File>,
     writer: BufWriter<fs::File>,
+    buffer: Vec<u8>,
     pending: usize,
 }
 impl Spool {
@@ -38,28 +39,30 @@ impl Spool {
             path,
             reader,
             writer: BufWriter::with_capacity(64 * 1024, file),
+            buffer: Vec::new(),
             pending: 0,
         })
     }
     fn push(&mut self, path: &Path) -> io::Result<()> {
+        self.buffer.clear();
         #[cfg(windows)]
-        let bytes = {
+        {
             use std::os::windows::ffi::OsStrExt;
-            path.as_os_str()
-                .encode_wide()
-                .flat_map(u16::to_le_bytes)
-                .collect::<Vec<_>>()
-        };
+            self.buffer
+                .extend(path.as_os_str().encode_wide().flat_map(u16::to_le_bytes));
+        }
         #[cfg(not(windows))]
-        let bytes = path.as_os_str().as_encoded_bytes().to_vec();
-        if bytes.len() > 128 * 1024 {
+        self.buffer
+            .extend_from_slice(path.as_os_str().as_encoded_bytes());
+        if self.buffer.len() > 128 * 1024 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Queued path too long",
             ));
         }
-        self.writer.write_all(&(bytes.len() as u32).to_le_bytes())?;
-        self.writer.write_all(&bytes)?;
+        self.writer
+            .write_all(&(self.buffer.len() as u32).to_le_bytes())?;
+        self.writer.write_all(&self.buffer)?;
         self.pending += 1;
         Ok(())
     }
@@ -180,5 +183,47 @@ impl Queue {
     }
     pub fn empty(&self) -> bool {
         self.ram.is_empty() && self.spool.as_ref().is_none_or(|spool| spool.pending == 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overflow_round_trips_in_order_and_drains_the_spool() {
+        let mut queue = Queue::new();
+        let root = std::env::temp_dir();
+        let paths = (0..2_000)
+            .map(|index| PathBuf::from(format!("folder-{index:04}/nested")))
+            .collect::<Vec<_>>();
+        for path in &paths {
+            queue.push(path.clone(), &root).unwrap();
+        }
+        assert!(queue.spilled > 0);
+        assert!(queue.peak_paths <= QUEUED_PATHS);
+        assert_eq!(queue.pop().unwrap(), Some(PathBuf::new()));
+        for path in &paths {
+            assert_eq!(queue.pop().unwrap().as_ref(), Some(path));
+        }
+        assert!(queue.empty());
+        queue.push(PathBuf::from("again"), &root).unwrap();
+        assert_eq!(queue.pop().unwrap(), Some(PathBuf::from("again")));
+    }
+
+    #[test]
+    #[ignore = "manual throughput measurement"]
+    fn spool_throughput() {
+        let root = std::env::temp_dir();
+        let paths = (0..50_000)
+            .map(|index| PathBuf::from(format!("folder-{index:08}/nested")))
+            .collect::<Vec<_>>();
+        let mut queue = Queue::new();
+        let start = std::time::Instant::now();
+        for path in &paths {
+            queue.push(path.clone(), &root).unwrap();
+        }
+        while queue.pop().unwrap().is_some() {}
+        println!("spool 50k paths: {:?}", start.elapsed());
     }
 }

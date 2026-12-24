@@ -133,16 +133,19 @@ impl Drop for Pidl {
     }
 }
 fn data_object(paths: &[PathBuf]) -> io::Result<Com> {
-    if paths.is_empty() || paths.len() > 4096 {
-        return Err(io::Error::other("Drag between 1 and 4,096 items"));
+    if paths.is_empty() || paths.len() > crate::platform::MAX_SELECTION {
+        return Err(io::Error::other(format!(
+            "Drag between 1 and {} items",
+            crate::platform::MAX_SELECTION
+        )));
     }
     let mut ids = Vec::with_capacity(paths.len());
     let mut bytes = 0usize;
     for path in paths {
         let name = wide(path)?;
         bytes = bytes.saturating_add(name.len() * 2);
-        if bytes > 1024 * 1024 {
-            return Err(io::Error::other("Drag paths exceed 1 MiB"));
+        if bytes > crate::platform::MAX_SELECTED_PATH_BYTES {
+            return Err(io::Error::other("Drag paths exceed 8 MiB"));
         }
         let mut pointer = ptr::null_mut();
         let result = unsafe {
